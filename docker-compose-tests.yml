@@ -54,7 +54,7 @@ services:
   minio:
     image: chainguard/minio:latest
     container_name: minio-theater-test
-    command: ["server", "/data", "--console-address", ":9001"]
+    command: [ "server", "/data", "--console-address", ":9001" ]
     ports:
       - "9000:9000"
       - "9001:9001"
@@ -67,9 +67,10 @@ services:
     volumes:
       - minio_data_test:/data
     healthcheck:
-      test: ["CMD-SHELL", "minio admin info local >/dev/null 2>&1 || exit 1"]
+      test: [ "CMD-SHELL", "minio admin info local >/dev/null 2>&1 || exit 1" ]
       interval: 5s
       timeout: 5s
+      start_period: 10s
       retries: 10
     networks:
       - theater_network_test
