@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
@@ -7,16 +9,38 @@ from config.dependencies import (
     get_jwt_auth_manager,
     get_s3_storage_client,
 )
-from security.http import get_token
 from database import get_db
 from database.models.accounts import UserGroupEnum, UserModel, UserProfileModel
 from exceptions.security import BaseSecurityError, InvalidTokenError, TokenExpiredError
 from exceptions.storage import S3FileUploadError
 from schemas.profiles import ProfileCreateSchema, ProfileResponseSchema
+from security.http import get_token
 from security.interfaces import JWTAuthManagerInterface
 from storages.interfaces import S3StorageInterface
 
 router = APIRouter()
+
+
+def get_avatar_extension(avatar: UploadFile | None) -> str:
+    if avatar is None:
+        return ".jpg"
+
+    content_type_map = {
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/png": ".png",
+    }
+    if avatar.content_type and avatar.content_type.lower() in content_type_map:
+        return content_type_map[avatar.content_type.lower()]
+
+    if avatar.filename:
+        ext = Path(avatar.filename).suffix.lower()
+        if ext in {".jpg", ".jpeg"}:
+            return ".jpg"
+        if ext == ".png":
+            return ".png"
+
+    return ".jpg"
 
 
 @router.post(
@@ -83,7 +107,8 @@ async def create_user_profile(
             detail="User already has a profile.",
         )
 
-    avatar_key = f"avatars/{user_id}_avatar.jpg"
+    avatar_ext = get_avatar_extension(profile_data.avatar)
+    avatar_key = f"avatars/{user_id}_avatar{avatar_ext}"
     avatar_bytes = await profile_data.avatar.read()
     try:
         await s3_client.upload_file(file_name=avatar_key, file_data=avatar_bytes)

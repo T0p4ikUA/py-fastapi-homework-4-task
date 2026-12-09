@@ -35,6 +35,8 @@ services:
         condition: service_started
       minio:
         condition: service_healthy
+      minio_mc:
+        condition: service_completed_successfully
     volumes:
       - ./src:/usr/src/fastapi
     networks:
@@ -52,7 +54,7 @@ services:
   minio:
     image: chainguard/minio:latest
     container_name: minio-theater-test
-    command: [ "server", "/data", "--console-address", ":9001" ]
+    command: ["server", "/data", "--console-address", ":9001"]
     ports:
       - "9000:9000"
       - "9001:9001"
@@ -65,10 +67,10 @@ services:
     volumes:
       - minio_data_test:/data
     healthcheck:
-      test: [ "CMD-SHELL", "test -e /proc/1/cmdline || exit 1" ]
+      test: ["CMD-SHELL", "minio admin info local >/dev/null 2>&1 || exit 1"]
       interval: 5s
-      timeout: 3s
-      retries: 5
+      timeout: 5s
+      retries: 10
     networks:
       - theater_network_test
 
