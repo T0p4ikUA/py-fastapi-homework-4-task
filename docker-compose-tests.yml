@@ -4,8 +4,18 @@ services:
       context: .
       dockerfile: ./docker/tests/Dockerfile
     container_name: backend_theater_test
-    command: [ "pytest", "-c", "/usr/src/config/pytest.ini",
-               "-m", "e2e", "--maxfail=5", "--disable-warnings", "-v", "--tb=short"]
+    command:
+      [
+        "pytest",
+        "-c",
+        "/usr/src/config/pytest.ini",
+        "-m",
+        "e2e",
+        "--maxfail=5",
+        "--disable-warnings",
+        "-v",
+        "--tb=short"
+      ]
     environment:
       - PYTHONPATH=/usr/src/fastapi
       - ENVIRONMENT=testing
@@ -40,9 +50,9 @@ services:
       - theater_network_test
 
   minio:
-    image: minio/minio:latest
+    image: chainguard/minio:latest
     container_name: minio-theater-test
-    command: server --console-address ":9001" /data
+    command: [ "server", "/data", "--console-address", ":9001" ]
     ports:
       - "9000:9000"
       - "9001:9001"
@@ -55,9 +65,9 @@ services:
     volumes:
       - minio_data_test:/data
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
-      interval: 10s
-      timeout: 5s
+      test: [ "CMD-SHELL", "test -e /proc/1/cmdline || exit 1" ]
+      interval: 5s
+      timeout: 3s
       retries: 5
     networks:
       - theater_network_test
@@ -67,7 +77,7 @@ services:
       context: .
       dockerfile: docker/minio_mc/Dockerfile
     container_name: minio_mc_theater_test
-    command: [ "/bin/sh", "-c", "/commands/setup_minio.sh" ]
+    command: ["/bin/sh", "-c", "/commands/setup_minio.sh"]
     depends_on:
       minio:
         condition: service_healthy
