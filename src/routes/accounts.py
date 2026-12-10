@@ -1,6 +1,14 @@
 from datetime import datetime, timezone
 from typing import cast
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    status,
+)
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +46,98 @@ from schemas import (
 from security.interfaces import JWTAuthManagerInterface
 
 router = APIRouter()
+
+
+async def _perform_account_activation(
+    email: str,
+    token: str,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession,
+    email_sender: EmailSenderInterface,
+) -> MessageResponseSchema:
+    stmt = (
+        select(ActivationTokenModel)
+        .options(joinedload(ActivationTokenModel.user))
+        .join(UserModel)
+        .where(
+            UserModel.email == email,
+            ActivationTokenModel.token == token,
+        )
+    )
+    result = await db.execute(stmt)
+    token_record = result.scalars().first()
+
+    now_utc = datetime.now(timezone.utc)
+    if (
+        not token_record
+        or cast(datetime, token_record.expires_at).replace(tzinfo=timezone.utc) < now_utc
+    ):
+        if token_record:
+            await db.delete(token_record)
+            await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired activation token.",
+        )
+
+    user = token_record.user
+    if user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="User account is already active.",
+        )
+
+    user.is_active = True
+    await db.delete(token_record)
+    await db.commit()
+
+    login_link = "http://127.0.0.1/accounts/login/"
+    background_tasks.add_task(
+        email_sender.send_activation_complete_email,
+        str(user.email),
+        login_link,
+    )
+
+    return MessageResponseSchema(message="User account activated successfully.")
+
+
+async def _validate_reset_token(
+    email: str,
+    token: str,
+    db: AsyncSession,
+) -> tuple[UserModel, PasswordResetTokenModel]:
+    stmt = select(UserModel).filter_by(email=email)
+    result = await db.execute(stmt)
+    user = result.scalars().first()
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid email or token.",
+        )
+
+    stmt = select(PasswordResetTokenModel).filter_by(user_id=user.id)
+    result = await db.execute(stmt)
+    token_record = result.scalars().first()
+
+    if not token_record or token_record.token != token:
+        if token_record:
+            await db.delete(token_record)
+            await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid email or token.",
+        )
+
+    expires_at = cast(datetime, token_record.expires_at).replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        await db.delete(token_record)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid email or token.",
+        )
+
+    return user, token_record
 
 
 @router.post(
@@ -128,6 +228,29 @@ async def register_user(
     return UserRegistrationResponseSchema.model_validate(new_user)
 
 
+@router.get(
+    "/activate/",
+    response_model=MessageResponseSchema,
+    summary="Activate User Account via Link",
+    description="Activate a user's account using email and token from query parameters.",
+    status_code=status.HTTP_200_OK,
+)
+async def activate_account_via_link(
+    background_tasks: BackgroundTasks,
+    email: str = Query(...),
+    token: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+    email_sender: EmailSenderInterface = Depends(get_accounts_email_notificator),
+) -> MessageResponseSchema:
+    return await _perform_account_activation(
+        email=email,
+        token=token,
+        background_tasks=background_tasks,
+        db=db,
+        email_sender=email_sender,
+    )
+
+
 @router.post(
     "/activate/",
     response_model=MessageResponseSchema,
@@ -165,50 +288,13 @@ async def activate_account(
     db: AsyncSession = Depends(get_db),
     email_sender: EmailSenderInterface = Depends(get_accounts_email_notificator),
 ) -> MessageResponseSchema:
-    stmt = (
-        select(ActivationTokenModel)
-        .options(joinedload(ActivationTokenModel.user))
-        .join(UserModel)
-        .where(
-            UserModel.email == activation_data.email,
-            ActivationTokenModel.token == activation_data.token,
-        )
+    return await _perform_account_activation(
+        email=str(activation_data.email),
+        token=activation_data.token,
+        background_tasks=background_tasks,
+        db=db,
+        email_sender=email_sender,
     )
-    result = await db.execute(stmt)
-    token_record = result.scalars().first()
-
-    now_utc = datetime.now(timezone.utc)
-    if (
-        not token_record
-        or cast(datetime, token_record.expires_at).replace(tzinfo=timezone.utc) < now_utc
-    ):
-        if token_record:
-            await db.delete(token_record)
-            await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired activation token.",
-        )
-
-    user = token_record.user
-    if user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User account is already active.",
-        )
-
-    user.is_active = True
-    await db.delete(token_record)
-    await db.commit()
-
-    login_link = "http://127.0.0.1/accounts/login/"
-    background_tasks.add_task(
-        email_sender.send_activation_complete_email,
-        str(user.email),
-        login_link,
-    )
-
-    return MessageResponseSchema(message="User account activated successfully.")
 
 
 @router.post(
@@ -257,6 +343,24 @@ async def request_password_reset_token(
 
     return MessageResponseSchema(
         message="If you are registered, you will receive an email with instructions."
+    )
+
+
+@router.get(
+    "/reset-password/complete/",
+    response_model=MessageResponseSchema,
+    summary="Verify Password Reset Token via Link",
+    description="Validate email and reset token from query parameters.",
+    status_code=status.HTTP_200_OK,
+)
+async def verify_reset_password_link(
+    email: str = Query(...),
+    token: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+) -> MessageResponseSchema:
+    await _validate_reset_token(email=email, token=token, db=db)
+    return MessageResponseSchema(
+        message="Reset token is valid. Submit new password via POST /accounts/reset-password/complete/."
     )
 
 
@@ -309,36 +413,11 @@ async def reset_password(
     db: AsyncSession = Depends(get_db),
     email_sender: EmailSenderInterface = Depends(get_accounts_email_notificator),
 ) -> MessageResponseSchema:
-    stmt = select(UserModel).filter_by(email=data.email)
-    result = await db.execute(stmt)
-    user = result.scalars().first()
-    if not user or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid email or token.",
-        )
-
-    stmt = select(PasswordResetTokenModel).filter_by(user_id=user.id)
-    result = await db.execute(stmt)
-    token_record = result.scalars().first()
-
-    if not token_record or token_record.token != data.token:
-        if token_record:
-            await db.delete(token_record)
-            await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid email or token.",
-        )
-
-    expires_at = cast(datetime, token_record.expires_at).replace(tzinfo=timezone.utc)
-    if expires_at < datetime.now(timezone.utc):
-        await db.delete(token_record)
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid email or token.",
-        )
+    user, token_record = await _validate_reset_token(
+        email=str(data.email),
+        token=data.token,
+        db=db,
+    )
 
     try:
         user.password = data.password

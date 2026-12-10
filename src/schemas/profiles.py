@@ -1,13 +1,16 @@
 from datetime import date
-from fastapi import Form, UploadFile, File, HTTPException, status
-from pydantic import BaseModel, ConfigDict, field_validator, HttpUrl
+from io import BytesIO
+
+from fastapi import File, Form, HTTPException, UploadFile, status
+from PIL import Image, UnidentifiedImageError
+from pydantic import BaseModel, ConfigDict, HttpUrl, field_validator
 
 from database.models.accounts import GenderEnum
 from validation import (
-    validate_name,
-    validate_image,
-    validate_gender,
     validate_birth_date,
+    validate_gender,
+    validate_image,
+    validate_name,
 )
 
 
@@ -89,3 +92,29 @@ class ProfileResponseSchema(BaseModel):
     date_of_birth: date
     info: str
     avatar: HttpUrl
+
+
+def detect_image_extension(image_bytes: bytes) -> str:
+    try:
+        with Image.open(BytesIO(image_bytes)) as img:
+            image_format = (img.format or "").upper()
+        with Image.open(BytesIO(image_bytes)) as verify_img:
+            verify_img.verify()
+    except (UnidentifiedImageError, OSError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid image file.",
+        )
+
+    format_to_ext = {
+        "JPEG": ".jpg",
+        "JPG": ".jpg",
+        "PNG": ".png",
+    }
+    if image_format not in format_to_ext:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image format. Only JPEG and PNG are allowed.",
+        )
+
+    return format_to_ext[image_format]

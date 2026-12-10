@@ -9,6 +9,11 @@ from config.dependencies import (
     get_jwt_auth_manager,
     get_s3_storage_client,
 )
+from schemas.profiles import (
+    ProfileCreateSchema,
+    ProfileResponseSchema,
+    detect_image_extension,
+)
 from database import get_db
 from database.models.accounts import UserGroupEnum, UserModel, UserProfileModel
 from exceptions.security import BaseSecurityError, InvalidTokenError, TokenExpiredError
@@ -107,9 +112,9 @@ async def create_user_profile(
             detail="User already has a profile.",
         )
 
-    avatar_ext = get_avatar_extension(profile_data.avatar)
-    avatar_key = f"avatars/{user_id}_avatar{avatar_ext}"
     avatar_bytes = await profile_data.avatar.read()
+    avatar_ext = detect_image_extension(avatar_bytes)
+    avatar_key = f"avatars/{user_id}_avatar{avatar_ext}"
     try:
         await s3_client.upload_file(file_name=avatar_key, file_data=avatar_bytes)
     except S3FileUploadError:
